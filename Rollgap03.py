@@ -2900,6 +2900,9 @@ class DuziaAI:
         if modo != 'ml':
             return {"entrar": False, "motivo": "🧠 Aguardando o ML treinar"}
         (d1, s1), (d2, s2) = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:2]
+        minimo = st.session_state.get('ml_prob_minima', 50)
+        if s1 < minimo:
+            return {"entrar": False, "motivo": f"⏳ ML em {s1:.1f}% (mínimo {minimo}%)"}
         cobrir = st.session_state.get('modo_cobertura_2_duzias', False)
         return {
             "entrar": True, "motivo": f"🟢 ML | D{d1}: {s1:.1f}%", "score": scores,
@@ -3205,8 +3208,8 @@ class SistemaBot:
                     if previsao.get('incluir_zero', False):
                         exatos.append(0)
                     self.entrada_ativa['numeros_exatos'] = exatos
-                    laboratorio.registrar_palpite(roleta_lab, 'ML: duzias', numeros_apostar, VERSAO_REGRA)
-                    laboratorio.registrar_palpite(roleta_lab, 'ML: numeros exatos', exatos, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (min {st.session_state.get('ml_prob_minima', 50)}%)", numeros_apostar, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (min {st.session_state.get('ml_prob_minima', 50)}%)", exatos, VERSAO_REGRA)
                     self.duzia_ai.registrar_previsao(previsao['duzia'], previsao['confianca'])
                     self.sinais_grafico.append((len(self.historico_numeros) - 1, previsao['duzia']))
                     enviar_previsao_auto({
@@ -3432,6 +3435,8 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 🎯 Gatilhos Numéricos")
     st.session_state['fonte_entrada'] = 'ml'
+    st.slider("Probabilidade mínima do ML para entrar (%)", 34, 70, 50, key='ml_prob_minima',
+              help="É a estimativa do modelo, não a chance real na roleta.")
     st.caption("🤖 As entradas são geradas somente pelo ML. Gatilhos e Saltos apenas "
                "observam e são medidos no Laboratório.")
     st.session_state['gatilho_troca_crupie_manual'] = st.checkbox(
