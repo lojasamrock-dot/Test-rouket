@@ -2900,19 +2900,24 @@ class DuziaAI:
         if modo != 'ml':
             return {"entrar": False, "motivo": "🧠 Aguardando o ML treinar"}
         (d1, s1), (d2, s2) = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:2]
-        minimo = st.session_state.get('ml_prob_minima', 50)
-        if s1 < minimo:
-            return {"entrar": False, "motivo": f"⏳ ML em {s1:.1f}% (mínimo {minimo}%)"}
-        cobrir = st.session_state.get('modo_cobertura_2_duzias', False)
+        # Cada duzia passa (ou nao) pelo seu proprio limite
+        min_p = st.session_state.get('ml_prob_minima', 45)
+        min_s = st.session_state.get('ml_prob_minima_sec', 35)
+        passa_p, passa_s = s1 >= min_p, s2 >= min_s
+        if not (passa_p or passa_s):
+            return {"entrar": False, "motivo": f"⏳ D{d1} {s1:.1f}% < {min_p}% | D{d2} {s2:.1f}% < {min_s}%"}
+        entradas = [(d, v) for d, v, ok in ((d1, s1, passa_p), (d2, s2, passa_s)) if ok]
+        principal, prob = entradas[0]
+        segunda, prob_seg = entradas[1] if len(entradas) == 2 else (None, None)
         return {
-            "entrar": True, "motivo": f"🟢 ML | D{d1}: {s1:.1f}%", "score": scores,
-            "confianca": round((s1 - s2) / 20, 2), "duzia": d1,
-            "duzia_secundaria": d2 if cobrir else None,
-            "score_secundaria": round(s2, 1) if cobrir else None,
+            "entrar": True, "motivo": "🟢 ML | " + " + ".join(f"D{d}: {v:.1f}%" for d, v in entradas),
+            "score": scores, "confianca": round((s1 - s2) / 20, 2), "duzia": principal,
+            "duzia_secundaria": segunda,
+            "score_secundaria": round(prob_seg, 1) if segunda else None,
             "cobertura_diagnostico": None, "gatilho_ativo": "ML", "incluir_zero": False,
             "modo_anti_erro": False, "numeros_completos": list(self.numeros_completos),
             "modo_previsao": modo, "rotacao_forcada": False, "streak_info": None,
-            "prob_ml_bruta": round(s1, 1), "padrao_ativo": {"resumo": "ML puro"},
+            "prob_ml_bruta": round(prob, 1), "padrao_ativo": {"resumo": "ML puro"},
         }
 
 
@@ -3208,8 +3213,8 @@ class SistemaBot:
                     if previsao.get('incluir_zero', False):
                         exatos.append(0)
                     self.entrada_ativa['numeros_exatos'] = exatos
-                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (min {st.session_state.get('ml_prob_minima', 50)}%)", numeros_apostar, VERSAO_REGRA)
-                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (min {st.session_state.get('ml_prob_minima', 50)}%)", exatos, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (min {st.session_state.get('ml_prob_minima', 45)}/{st.session_state.get('ml_prob_minima_sec', 35)}%)", numeros_apostar, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (min {st.session_state.get('ml_prob_minima', 45)}/{st.session_state.get('ml_prob_minima_sec', 35)}%)", exatos, VERSAO_REGRA)
                     self.duzia_ai.registrar_previsao(previsao['duzia'], previsao['confianca'])
                     self.sinais_grafico.append((len(self.historico_numeros) - 1, previsao['duzia']))
                     enviar_previsao_auto({
@@ -3435,8 +3440,10 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 🎯 Gatilhos Numéricos")
     st.session_state['fonte_entrada'] = 'ml'
-    st.slider("Probabilidade mínima do ML para entrar (%)", 34, 70, 50, key='ml_prob_minima',
+    st.slider("Mínimo para a dúzia principal (%)", 34, 70, 45, key='ml_prob_minima',
               help="É a estimativa do modelo, não a chance real na roleta.")
+    st.slider("Mínimo para a dúzia secundária (%)", 20, 50, 35, key='ml_prob_minima_sec',
+              help="As três porcentagens somam 100. Se principal + secundária passar de 100, nunca entram juntas.")
     st.caption("🤖 As entradas são geradas somente pelo ML. Gatilhos e Saltos apenas "
                "observam e são medidos no Laboratório.")
     st.session_state['gatilho_troca_crupie_manual'] = st.checkbox(
@@ -3481,29 +3488,7 @@ with st.sidebar:
         st.caption("Ainda sem entradas ML suficientes pra calibração.")
 
     st.markdown("---")
-    st.markdown("### 🗼 Modo 2 Dúzias (Principal + Cobertura)")
-    st.session_state['modo_cobertura_2_duzias'] = st.checkbox(
-        "Ativar 2ª torre de cobertura",
-        value=st.session_state.get('modo_cobertura_2_duzias', False),
-        key='checkbox_modo_cobertura',
-        help="Quando ativo, além da dúzia principal (maior score do ML), o bot também cobre a 2ª dúzia do ranking — se o score dela superar o mínimo configurado. Cobre até 24/37 números (dúzia principal + cobertura), reduzindo a variância à custa de um payout líquido menor quando a principal acerta."
-    )
-    if st.session_state['modo_cobertura_2_duzias']:
-        st.session_state['cobertura_score_minimo_ui'] = st.slider(
-            "Score mínimo da dúzia de cobertura", min_value=0, max_value=40,
-            value=st.session_state.get('cobertura_score_minimo_ui', 12),
-            help="Quanto mais baixo, mais fácil a cobertura ativar (mas cobrindo dúzias com menos sinal). Acompanhe o score ao vivo logo abaixo pra calibrar."
-        )
-        st.caption("🗼 Principal = maior score do ML | 🛡️ Cobertura = 2º colocado, só se score ≥ mínimo acima. Sem cobertura, o bot volta a operar só a dúzia principal naquela rodada.")
-        diag = (sis.entrada_ativa or {}).get('cobertura_diagnostico') if sis.entrada_ativa else None
-        if diag:
-            status_cob = "✅ ativada" if diag['ativada'] else "🚫 não ativada (score abaixo do mínimo)"
-            st.caption(f"📊 Última rodada: D{diag['duzia_candidata']} score {diag['score_candidato']:.1f} / mínimo {diag['minimo_exigido']:.0f} → {status_cob}")
-        acs = sis.acertos_secundaria; ers = sis.erros_secundaria
-        if acs + ers > 0:
-            taxa_cob = acs / (acs + ers) * 100
-            st.caption(f"🛡️ Torre de cobertura (isolada): {acs}/{acs+ers} ({taxa_cob:.0f}%)")
-
+    st.session_state['modo_cobertura_2_duzias'] = True  # decidido pelos dois limites acima
     st.markdown("---")
     st.markdown("### 🔄 Regime Atual")
     
@@ -4015,7 +4000,7 @@ with col_t2:
         st.warning("📢 Telegram Alt NÃO")
 
 config_ativa = ROLETA_CONFIGS.get(api_name, SETUP_XXXTREME)
-modo_txt = "1 Dúzia + Cobertura" if st.session_state.get('modo_cobertura_2_duzias', False) else "1 Dúzia · sem cobertura"
+modo_txt = "Entradas por limite de confiança"
 st.caption(f"🤖 DuziaAI V15 | {api_name} | ✅ Alta Precisão · {modo_txt} | {formatar_hora_brasilia()}")
 
 modelo_path = get_modelo_ml_path(api_name)
