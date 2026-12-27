@@ -17,6 +17,9 @@ from gatilhos_numericos import GatilhosNumericos
 import laboratorio
 
 VERSAO_REGRA = laboratorio.versao_regra(__file__, 'gatilhos_numericos.py')
+# Gatilhos e saltos tem versao propria: mexer no ML nao zera a contagem deles.
+# Se alterar avaliar_saltos, troque o sufixo abaixo.
+VERSAO_GATILHOS = laboratorio.versao_regra('gatilhos_numericos.py') + '-s1'
 
 try:
     from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
@@ -2885,28 +2888,14 @@ class DuziaAI:
         return {d: round((v / total) * 100, 2) for d, v in scores.items()}
 
     def calcular_score(self):
-        ml_scores = self._prever_ml()
-        ml_ativo = not all(v == 0.0 for v in ml_scores.values())
-        # Guarda a probabilidade BRUTA do ML (antes de qualquer reforço/bônus),
-        # usada depois como barreira extra de assertividade em prever().
-        self._ml_scores_brutos = ml_scores.copy() if ml_ativo else None
-
-        if ml_ativo:
-            modo = 'ml_disco' if self.ultimo_treino_ml <= 1 else 'ml'
-            scores = self._aplicar_reforco_consenso(ml_scores)
-            scores = self._aplicar_streak_reforco(scores)
-            scores = self._aplicar_anti_vies(scores)
-            scores = self._aplicar_vies_dinamico(scores)
-            scores = self._aplicar_peso_adaptativo(scores)
-            scores = self._normalizar_scores_finais(scores)
-            return scores, modo
-        else:
-            scores = self._prever_fallback_frequencia()
-            scores = self._aplicar_anti_vies(scores)
-            scores = self._aplicar_vies_dinamico(scores)
-            scores = self._aplicar_peso_adaptativo(scores)
-            scores = self._normalizar_scores_finais(scores)
-            return scores, 'fallback'
+        """Somente a probabilidade do ML: sem reforcos, bonus ou fallback."""
+        ml = self._prever_ml()
+        total = sum(ml.values())
+        if total <= 0:
+            self._ml_scores_brutos = None
+            return ml, 'sem_ml'
+        self._ml_scores_brutos = ml.copy()
+        return {d: v * 100 / total for d, v in ml.items()}, 'ml'
 
     def detectar_alerta_zero(self):
         if len(self.historico) < 2: self.alerta_zero_ativo = False; return False
@@ -2938,207 +2927,31 @@ class DuziaAI:
         return [d for d in [1, 2, 3] if d != duzia]
 
     def prever(self):
+        """A duzia e a escolhida pelo ML. Restam apenas as pausas do usuario."""
         if self.pausa_ate and hora_brasilia() < self.pausa_ate:
             return {"entrar": False, "motivo": "⏸️ Pausa"}
         config = self._get_config()
-        hora_atual = datetime.now().hour
         if 'horario_bloqueio_inicio' in config and 'horario_bloqueio_fim' in config:
-            if config['horario_bloqueio_inicio'] <= hora_atual < config['horario_bloqueio_fim']:
-                return {"entrar": False, "motivo": f"⏸️ Horário bloqueado"}
+            if config['horario_bloqueio_inicio'] <= datetime.now().hour < config['horario_bloqueio_fim']:
+                return {"entrar": False, "motivo": "⏸️ Horário bloqueado"}
         if self.em_pausa_pos_raio:
             return {"entrar": False, "motivo": f"⏸️ Pausa pós-raio ({self.ultimo_raio_alto}x)"}
-        if self._drift_ativo:
-            return {"entrar": False, "motivo": f"⚠️ DRIFT — Aguardando recuperação. ({self._rodadas_sem_entrada}/{self.drift_rodadas_auto_reset} rod)"}
 
         scores, modo = self.calcular_score()
-        ranking = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        d1, s1 = ranking[0]
-        d2, s2 = ranking[1] if len(ranking) > 1 else (self._get_outras_duzias(d1)[0], 0)
-        d3, s3 = ranking[2] if len(ranking) > 2 else (self._get_outras_duzias(d1)[-1], 0)
-
-        self.detectar_alerta_zero()
-
-        modo_base = 'ml' if 'ml' in modo else 'fallback'
-
-        # 🆕 Barreira de assertividade: a probabilidade BRUTA do modelo (antes
-        # de bônus de consenso/streak/viés) para a dúzia escolhida precisa
-        # superar um mínimo. Isso evita que reforços artificiais empurrem
-        # uma previsão fraca do ML para cima do threshold de score.
-        prob_bruta_d1 = None
-        if modo_base == 'ml' and self._ml_scores_brutos:
-            total_bruto = sum(self._ml_scores_brutos.values()) or 1.0
-            prob_bruta_d1 = self._ml_scores_brutos.get(d1, 0) / total_bruto
-
-        divisor = 20 if modo_base == 'ml' else 15
-        confianca = min(3.5, max(0.5, (s1 - s2) / divisor))
-
-        if self.alerta_zero_ativo and confianca >= 3.0: confianca = min(2.8, confianca)
-
-        pode_entrar = False; motivo = ""; forcar_rotacao = False
-
-        streak_info = self._streak_info_atual
-        streak_len = streak_info.get('streak_atual_len', 0)
-        streak_duzia = streak_info.get('streak_atual_duzia', 0)
-        streak_cobertura = streak_info.get('cobertura_streak_duzia', 0)
-
-        streak_sinal = ""
-        if self.streak_config_ativo and streak_len >= self.streak_min_len and streak_duzia != 0:
-            streak_sinal = f"🔥 STK D{streak_duzia}({streak_len}x)"
-
-        score_min_extra = 0
-        if self.detector_ativo and self.regime_atual in ('transicao', 'instavel'):
-            score_min_extra = config.get('transicao_score_minimo_extra', 10)
-            motivo_transicao = f"🔄 {self.regime_atual.upper()}"
-
-        if modo_base == 'ml':
-            score_minimo = config.get('ml_score_minimo_entrada', 28) + score_min_extra + self._threshold_ajuste
-            pode_entrar = s1 > score_minimo
-            if pode_entrar:
-                treino_info = "do Disco 💾" if self.ultimo_treino_ml <= 1 else f"R{self.ultimo_treino_ml}"
-                partes = []
-                for t, nome in [('tam2','P2'),('tam3','P3'),('tam4','P4')]:
-                    if self.padrao_stats_ui.get(t): partes.append(f"{nome}:{self.padrao_stats_ui[t]['gatilho']}")
-                info_consenso = ""
-                if self.consenso_info['tipo'] in ('duplo', 'triplo', 'simples'):
-                    icones = {'triplo': '🔒', 'duplo': '🔗', 'simples': '💡'}
-                    info_consenso = f" | {icones[self.consenso_info['tipo']]} D{self.consenso_info['duzia']}"
-                motivo = f"🟢 ML ({treino_info}) | Score: {s1:.1f}"
-                if self.detector_ativo and self.regime_atual in ('transicao', 'instavel'):
-                    motivo = f"🔄 {self.regime_atual.upper()} " + motivo
-                if partes: motivo += f" | 🧩 {' | '.join(partes)}"
-                if info_consenso: motivo += info_consenso
-                if self.vies_dinamico_ativo and self._vies_dinamico_atual:
-                    motivo += f" | 🔍 VD-D{self._vies_dinamico_atual}({self._vies_dinamico_intensidade*100:.0f}%)"
-                if streak_sinal: motivo += f" | {streak_sinal}"
-                if abs(self._threshold_ajuste) >= 1:
-                    motivo += f" | 🎚️ ajuste:{self._threshold_ajuste:+.1f}"
-            else:
-                motivo = f"Score ML baixo ({s1:.1f} < {score_minimo:.1f})" + (f" +{score_min_extra} transição" if score_min_extra else "")
-
-            prob_minima = config.get('ml_prob_bruta_minima', 0.42)
-            if pode_entrar and prob_bruta_d1 is not None and prob_bruta_d1 < prob_minima:
-                pode_entrar = False
-                motivo = f"🚫 Probabilidade bruta do ML insuficiente ({prob_bruta_d1*100:.1f}% < {prob_minima*100:.0f}%)"
-        else:
-            score_min_fb = config.get('ml_score_minimo_fallback', 35) + score_min_extra + self._threshold_ajuste
-            min_rodadas_fb = config.get('ml_min_rodadas_fallback', 6)
-            if len(self.historico_completo) >= min_rodadas_fb and s1 > score_min_fb:
-                pode_entrar = True
-                motivo = f"🟡 Fallback | Score: {s1:.1f}"
-                if self.detector_ativo and self.regime_atual in ('transicao', 'instavel'):
-                    motivo = f"🔄 {self.regime_atual.upper()} " + motivo
-                if streak_sinal: motivo += f" | {streak_sinal}"
-                if abs(self._threshold_ajuste) >= 1:
-                    motivo += f" | 🎚️ ajuste:{self._threshold_ajuste:+.1f}"
-            else:
-                # 🛠️ CORREÇÃO: a mensagem antiga sempre dizia "Aguardando ML
-                # (X/30 rod)", mesmo quando X já era suficiente e o motivo
-                # real de não entrar era o score de frequência não bater o
-                # mínimo — o que levava a interpretar "está esperando mais
-                # rodadas" quando na verdade era "o sinal atual é fraco".
-                if len(self.historico_completo) < min_rodadas_fb:
-                    motivo = f"Aguardando histórico ({len(self.historico_completo)}/{min_rodadas_fb} rod mínimas)"
-                elif self._ml_progresso_amostras is not None and self._ml_progresso_amostras[0] < self._ml_progresso_amostras[1]:
-                    atual, minimo = self._ml_progresso_amostras
-                    motivo = f"🧠 ML acumulando amostras ({atual}/{minimo}) | Fallback score: {s1:.1f}"
-                else:
-                    motivo = f"Score fallback baixo ({s1:.1f} < {score_min_fb:.1f}) | Histórico: {len(self.historico_completo)} rod"
-
-        max_rep = config.get('ml_max_repeticoes_mesma_duzia', 2)
-        if pode_entrar and len(self.ultimas_previsoes) >= max_rep:
-            ultimas_n = self.ultimas_previsoes[-max_rep:]
-            if all(p == d1 for p in ultimas_n):
-                if s2 > config.get('ml_score_minimo_pos_rotacao', 18):
-                    d1, s1 = d2, s2; d2, s2 = d3, s3
-                    forcar_rotacao = True
-                    motivo = f"🔄 Rotação (>{max_rep}x D{d1}) | Score: {s1:.1f}"
-                else:
-                    pode_entrar = False
-                    motivo = f"🚫 Bloqueio repetição (>{max_rep}x)"
-
-        confianca_min = config.get('confianca_minima_entrada', 1.8)
-        if self.detector_ativo and self.regime_atual in ('transicao', 'instavel'):
-            confianca_min *= self.transicao_confianca_multiplicador
-
-        if pode_entrar and confianca < confianca_min and not forcar_rotacao:
-            if self.consenso_info['tipo'] in ('triplo',) and confianca >= 1.2:
-                motivo += " | 🔒 Exceção tripla"
-            else:
-                pode_entrar = False
-                motivo = f"Confiança baixa ({confianca:.2f} < {confianca_min:.2f})"
-
-        if pode_entrar and self.erros_consecutivos >= self.anti_erro_min_erros_consecutivos and confianca < (confianca_min + 0.30):
-            pode_entrar = False
-            motivo = f"🚫 Anti-Erro: conf {confianca:.2f} insuficiente (erros: {self.erros_consecutivos})"
-
-        incluir_zero = self.alerta_zero_ativo
-        if self.rodadas_desde_zero >= config.get('zero_termometro_max', 15):
-            incluir_zero = True
-            if pode_entrar: motivo += " | 🌡️ Zero"
-
-        if confianca < 0.75: pode_entrar = False; motivo = f"Confiança crítica ({confianca:.2f})"
-
-        # 🆕 MODO 2 DÚZIAS: quando ativado pelo usuário, a entrada cobre a
-        # dúzia principal (d1) + a dúzia de cobertura (d2, o 2º colocado no
-        # ranking pós-normalização) — só quando o próprio d2 tem score acima
-        # do mínimo configurado. Isso evita cobrir uma dúzia "morta" (score
-        # próximo de zero) só para preencher a segunda torre: se d2 não tem
-        # nenhum sinal, a cobertura simplesmente não é ativada nessa rodada
-        # e o bot opera só com a principal, como antes.
-        modo_2_duzias = st.session_state.get('modo_cobertura_2_duzias', False)
-        duzia_secundaria_final = None
-        score_cobertura_min = st.session_state.get('cobertura_score_minimo_ui', config.get('cobertura_score_minimo', 12))
-        if modo_2_duzias and pode_entrar:
-            if s2 >= score_cobertura_min:
-                duzia_secundaria_final = d2
-
-        streak_aplicado = bool(self.streak_config_ativo and streak_len >= self.streak_min_len and streak_duzia != 0)
-
-        previsao = {
-            "entrar": pode_entrar, "motivo": motivo, "score": scores,
-            "confianca": round(confianca, 2), "duzia": d1, "duzia_secundaria": duzia_secundaria_final,
-            "score_secundaria": round(s2, 1) if duzia_secundaria_final else None,
-            "cobertura_diagnostico": {
-                "modo_ativo": modo_2_duzias, "duzia_candidata": d2, "score_candidato": round(s2, 1),
-                "minimo_exigido": score_cobertura_min, "ativada": duzia_secundaria_final is not None,
-            } if modo_2_duzias else None,
-            "gatilho_ativo": "ML" if modo_base == 'ml' else "Fallback",
-            "incluir_zero": incluir_zero, "modo_anti_erro": self.erros_consecutivos > 0,
-            "numeros_completos": list(self.numeros_completos), "modo_previsao": modo,
-            "rotacao_forcada": forcar_rotacao, "streak_info": streak_sinal if streak_sinal else None,
-            "prob_ml_bruta": round(prob_bruta_d1 * 100, 1) if prob_bruta_d1 is not None else None,
+        if modo != 'ml':
+            return {"entrar": False, "motivo": "🧠 Aguardando o ML treinar"}
+        (d1, s1), (d2, s2) = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:2]
+        cobrir = st.session_state.get('modo_cobertura_2_duzias', False)
+        return {
+            "entrar": True, "motivo": f"🟢 ML | D{d1}: {s1:.1f}%", "score": scores,
+            "confianca": round((s1 - s2) / 20, 2), "duzia": d1,
+            "duzia_secundaria": d2 if cobrir else None,
+            "score_secundaria": round(s2, 1) if cobrir else None,
+            "cobertura_diagnostico": None, "gatilho_ativo": "ML", "incluir_zero": False,
+            "modo_anti_erro": False, "numeros_completos": list(self.numeros_completos),
+            "modo_previsao": modo, "rotacao_forcada": False, "streak_info": None,
+            "prob_ml_bruta": round(s1, 1), "padrao_ativo": {"resumo": "ML puro"},
         }
-
-        if self.detector_ativo and self.regime_atual in ('transicao', 'instavel'):
-            previsao = self._aplicar_regras_transicao(previsao)
-
-        info_padrao = {
-            'tam2': self.padrao_stats_ui.get('tam2'), 'tam3': self.padrao_stats_ui.get('tam3'),
-            'tam4': self.padrao_stats_ui.get('tam4'), 'consenso': self.consenso_info,
-            'anti_vies': self.anti_vies_ativo, 'peso_adaptativo': self.peso_adaptativo_ativo,
-            'vies_dinamico': self._vies_dinamico_atual, 'drift_ativo': self._drift_ativo,
-            'regime': self.regime_atual,
-            'streak': streak_info, 'streak_sinal': streak_sinal, 'streak_aplicado': streak_aplicado, 'resumo': []
-        }
-        for t, nome in [('tam2','P2'),('tam3','P3'),('tam4','P4')]:
-            if info_padrao[t]: info_padrao['resumo'].append(f"{nome}:{info_padrao[t]['gatilho']}")
-        if self.consenso_info['tipo'] in ('duplo','triplo','simples'):
-            info_padrao['resumo'].append(f"{'🔒' if self.consenso_info['tipo']=='triplo' else '🔗'}D{self.consenso_info['duzia']}")
-        if self.vies_dinamico_ativo and self._vies_dinamico_atual:
-            info_padrao['resumo'].append(f"🔍VD-D{self._vies_dinamico_atual}")
-        if streak_sinal: info_padrao['resumo'].append(streak_sinal)
-        if self.regime_atual in ('transicao', 'instavel'):
-            info_padrao['resumo'].append(f"🔄{self.regime_atual}")
-        info_padrao['resumo'] = " | ".join(info_padrao['resumo']) if info_padrao['resumo'] else "-"
-        
-        previsao['padrao_ativo'] = info_padrao
-
-        # A regra de transicao pode trocar a principal pela propria cobertura
-        if previsao.get('duzia_secundaria') == previsao['duzia']:
-            previsao['duzia_secundaria'] = d1 if d1 != previsao['duzia'] else None
-            previsao['score_secundaria'] = round(scores[d1], 1) if previsao['duzia_secundaria'] else None
-
-        return previsao
 
 
 # =============================
@@ -3276,13 +3089,13 @@ class SistemaBot:
         info_saltos = avaliar_saltos(self.historico_numeros)
         if info_saltos['disparou']:
             laboratorio.registrar_palpite(roleta_lab, 'Saltos: top 5',
-                                          info_saltos['numeros_sugeridos'], VERSAO_REGRA)
+                                          info_saltos['numeros_sugeridos'], VERSAO_GATILHOS)
 
         # Todo gatilho que disparou vira um palpite registrado (mesmo sem sessao ativa)
         for info_lab in self.gatilhos_resultado_atual.values():
             if info_lab.get('disparou'):
                 laboratorio.registrar_palpite(roleta_lab, f"Gatilho: {info_lab['nome_exibicao']}",
-                                              info_lab.get('numeros_sugeridos', []), VERSAO_REGRA)
+                                              info_lab.get('numeros_sugeridos', []), VERSAO_GATILHOS)
 
         if not self.pode_processar(): salvar_sessao(); return
 
@@ -3397,55 +3210,7 @@ class SistemaBot:
             if not self.pode_processar(): salvar_sessao(); return
 
         if self.sessao_ativa and self.rodadas_na_sessao < self.rodadas_por_sessao:
-            fonte_entrada = st.session_state.get('fonte_entrada', 'ml')
-
-            usar_saltos = st.session_state.get('usar_saltos_entrada', False)
-            if fonte_entrada == 'gatilhos' or usar_saltos:
-                entrada_gatilho = None
-                if usar_saltos:
-                    if info_saltos['disparou']:
-                        entrada_gatilho = ('saltos', info_saltos)
-                elif st.session_state.get('modo_gatilho', 'automatico') == 'automatico':
-                    escolha = self.gatilhos_numericos.escolher_automatico(self.gatilhos_resultado_atual)
-                    if escolha: entrada_gatilho = escolha
-                else:
-                    nome_sel = st.session_state.get('gatilho_manual_escolhido')
-                    info_sel = self.gatilhos_resultado_atual.get(nome_sel)
-                    if info_sel and info_sel.get('disparou'): entrada_gatilho = (nome_sel, info_sel)
-
-                if entrada_gatilho:
-                    nome_g, info_g = entrada_gatilho
-                    numeros_apostar = sorted(info_g['numeros_sugeridos'])
-                    contagem_duzia = Counter(get_duzia(n) for n in numeros_apostar if n != 0)
-                    duzia_predominante = contagem_duzia.most_common(1)[0][0] if contagem_duzia else 0
-                    incluir_zero = 0 in numeros_apostar
-                    situacao_prevista = info_g.get('situacao_prevista') or ''
-
-                    self.entrada_ativa = {
-                        'numeros_apostar': numeros_apostar,
-                        'duzia_prevista': duzia_predominante,
-                        'duzia_sec_prevista': None,
-                        'confianca': info_g.get('taxa_acerto_historica') or 0,
-                        'prob_ml_bruta': None,
-                        'gatilho_ativo': info_g['nome_exibicao'],
-                        'modo_anti_erro': False,
-                        'incluir_zero': incluir_zero,
-                        'padrao_ativo': {'resumo': f"{info_g['detalhe']} -> previsão p/ próxima rodada: {situacao_prevista}"},
-                        'streak_info': None,
-                        'regime': self.duzia_ai.regime_atual,
-                        'fonte': 'gatilhos',
-                        'situacao_prevista': situacao_prevista,
-                    }
-                    self.sinais_grafico.append((len(self.historico_numeros) - 1, duzia_predominante))
-                    enviar_previsao_auto({
-                        'numeros_apostar': numeros_apostar,
-                        'incluir_zero': incluir_zero,
-                        'duzia': duzia_predominante,
-                        'duzia_secundaria': None,
-                        'numeros_completos': list(self.historico_numeros),
-                        'streak_info': f"🧮 {info_g['nome_exibicao']} -> {situacao_prevista}" if situacao_prevista else None,
-                    })
-            else:
+            if True:  # unica fonte de entrada: ML
                 previsao = self.duzia_ai.prever()
                 if previsao['entrar']:
                     duzia_map = {1: list(range(1,13)), 2: list(range(13,25)), 3: list(range(25,37))}
@@ -3707,35 +3472,9 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### 🎯 Gatilhos Numéricos")
-    st.session_state.setdefault('fonte_entrada', 'ml')
-    usar_gatilhos_para_entrada = st.checkbox(
-        "Usar Gatilhos Numéricos para gerar as entradas (em vez do ML de dúzias)",
-        value=(st.session_state['fonte_entrada'] == 'gatilhos'),
-        key='checkbox_fonte_entrada'
-    )
-    st.session_state['fonte_entrada'] = 'gatilhos' if usar_gatilhos_para_entrada else 'ml'
-    st.caption(
-        "🤖 Sistema ativo: **Gatilhos Numéricos**" if st.session_state['fonte_entrada'] == 'gatilhos'
-        else "🤖 Sistema ativo: **ML V15 (dúzias)**"
-    )
-    st.checkbox("🎡 Usar Saltos na roda para gerar a entrada (tem prioridade)",
-                key='usar_saltos_entrada')
-    st.session_state.setdefault('modo_gatilho', 'automatico')
-    st.session_state['modo_gatilho'] = st.radio(
-        "Modo", ['automatico', 'manual'],
-        index=0 if st.session_state['modo_gatilho'] == 'automatico' else 1,
-        format_func=lambda x: 'Automático' if x == 'automatico' else 'Manual',
-        key='radio_modo_gatilho'
-    )
-    if st.session_state['modo_gatilho'] == 'manual':
-        nomes_gatilhos = list(GatilhosNumericos.NOMES.items())
-        st.session_state.setdefault('gatilho_manual_escolhido', nomes_gatilhos[0][0])
-        escolha_gatilho = st.selectbox(
-            "Gatilho ativo", nomes_gatilhos, format_func=lambda x: x[1],
-            index=[n[0] for n in nomes_gatilhos].index(st.session_state['gatilho_manual_escolhido']),
-            key='select_gatilho_manual'
-        )
-        st.session_state['gatilho_manual_escolhido'] = escolha_gatilho[0]
+    st.session_state['fonte_entrada'] = 'ml'
+    st.caption("🤖 As entradas são geradas somente pelo ML. Gatilhos e Saltos apenas "
+               "observam e são medidos no Laboratório.")
     st.session_state['gatilho_troca_crupie_manual'] = st.checkbox(
         "Crupiê trocou agora", value=st.session_state.get('gatilho_troca_crupie_manual', False)
     )
