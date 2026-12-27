@@ -1080,7 +1080,7 @@ def get_pasta_sessao(api_name):
 # incompatível (ex.: sklearn/numpy de versão diferente) pode travar no nível
 # nativo (Segmentation Fault) ANTES de qualquer checagem em Python conseguir
 # rodar — então descartar por versão só depois de carregar não é seguro.
-_TREINO_SCHEMA_VERSION = 6  # v4: +5 features de duracao_rodada (timing real da API); v3: versão embutida no nome do arquivo (evita segfault ao carregar modelo antigo incompatível)
+_TREINO_SCHEMA_VERSION = 7  # v4: +5 features de duracao_rodada (timing real da API); v3: versão embutida no nome do arquivo (evita segfault ao carregar modelo antigo incompatível)
 
 def get_modelo_ml_path(api_name):
     criar_pasta_modelos_ml()
@@ -2045,64 +2045,23 @@ class DuziaAI:
         ]
 
     def _extrair_features_ml_completas(self, historico_duzias, historico_numeros,
-                                         erros_consec, rodadas_zero, repeticoes_duzia, janela=20, modo_treino=False):
-        features_base = self._extrair_features_core(
-            historico_duzias, historico_numeros,
-            erros_consec, rodadas_zero, repeticoes_duzia, janela,
-            modo_treino=modo_treino
-        )
-        
-        if features_base is None:
+                                       erros_consec=0, rodadas_zero=0, repeticoes_duzia=0,
+                                       janela=20, modo_treino=False):
+        """12 features, so das rodadas anteriores. Treino e previsao usam o mesmo calculo;
+        nada vem do estado atual do app (padroes acumulados, consenso, raios, duracao)."""
+        nums = list(historico_numeros)[-36:]
+        if len(nums) < 8:
             return None
-        
-        if not self.usar_features_ml_avancadas:
-            return features_base
-        
-        features_pos_zero = extrair_features_pos_zero(historico_numeros, historico_duzias)
-        features_numero_duzia = extrair_features_numero_duzia(historico_numeros, historico_duzias)
-        features_fadiga = extrair_features_fadiga(historico_duzias)
-        features_alternancia = extrair_features_alternancia(historico_duzias)
-        features_ciclos = extrair_features_ciclos(historico_duzias)
-        features_entropia = extrair_features_entropia_local(historico_duzias)
-        features_vies_curto = extrair_features_vies_curto_prazo(historico_duzias)
-        features_raio = extrair_features_raio(self.historico_raios)
-        features_consenso = extrair_features_consenso(self.consenso_info)
-        features_duracao = (
-            extrair_features_duracao(self.duracoes_rodadas, len(historico_numeros))
-            if getattr(self, 'usar_feature_duracao', True)
-            else [0.0, 0.0, 0.0, 0.0, 0.0]
-        )
-
-        config = self._get_config()
-        peso_zero = config.get('ml_features_pos_zero_peso', 1.2)
-        peso_numero = config.get('ml_features_numero_duzia_peso', 1.0)
-        peso_fadiga = config.get('ml_features_fadiga_peso', 1.5)
-        peso_alternancia = config.get('ml_features_alternancia_peso', 1.0)
-        peso_ciclos = config.get('ml_features_ciclos_peso', 0.9)
-        peso_entropia = config.get('ml_features_entropia_peso', 0.8)
-        peso_vies = config.get('ml_features_vies_curto_peso', 1.2)
-        peso_raio = config.get('ml_features_raio_peso', 1.3)
-        peso_consenso = config.get('ml_features_consenso_peso', 1.4)
-        # 🆕 peso baixo por padrão: é feature experimental, sem evidência
-        # prévia de edge — deixa o próprio treino/backtest decidir se ela
-        # merece mais peso, em vez de assumir importância de antemão.
-        peso_duracao = config.get('ml_features_duracao_peso', 0.5)
-        
-        features_pos_zero = [f * peso_zero for f in features_pos_zero]
-        features_numero_duzia = [f * peso_numero for f in features_numero_duzia]
-        features_fadiga = [f * peso_fadiga for f in features_fadiga]
-        features_alternancia = [f * peso_alternancia for f in features_alternancia]
-        features_ciclos = [f * peso_ciclos for f in features_ciclos]
-        features_entropia = [f * peso_entropia for f in features_entropia]
-        features_vies_curto = [f * peso_vies for f in features_vies_curto]
-        features_raio = [f * peso_raio for f in features_raio]
-        features_consenso = [f * peso_consenso for f in features_consenso]
-        features_duracao = [f * peso_duracao for f in features_duracao]
-        
-        return features_base + features_pos_zero + features_numero_duzia + features_fadiga + \
-               features_alternancia + features_ciclos + features_entropia + features_vies_curto + \
-               features_raio + features_consenso + features_duracao + extrair_features_saltos(historico_numeros) \
-               + extrair_features_padroes_observados(historico_numeros)
+        duzias = [get_duzia(n) for n in nums]
+        features = []
+        for d in (1, 2, 3):
+            atraso = next((k for k, v in enumerate(reversed(duzias)) if v == d), len(duzias))
+            curtas = duzias[-12:]
+            features += [curtas.count(d) / len(curtas),     # frequencia recente
+                         duzias.count(d) / len(duzias),     # frequencia longa
+                         min(atraso, 12) / 12.0,            # atraso
+                         float(duzias[-1] == d)]            # ultima duzia
+        return features
 
     def _extrair_features_core(self, historico_duzias, historico_numeros,
                                 erros_consec, rodadas_zero, repeticoes_duzia, janela=20, modo_treino=False):
