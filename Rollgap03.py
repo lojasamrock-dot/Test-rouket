@@ -1080,7 +1080,7 @@ def get_pasta_sessao(api_name):
 # incompatível (ex.: sklearn/numpy de versão diferente) pode travar no nível
 # nativo (Segmentation Fault) ANTES de qualquer checagem em Python conseguir
 # rodar — então descartar por versão só depois de carregar não é seguro.
-_TREINO_SCHEMA_VERSION = 7  # v4: +5 features de duracao_rodada (timing real da API); v3: versão embutida no nome do arquivo (evita segfault ao carregar modelo antigo incompatível)
+_TREINO_SCHEMA_VERSION = 8  # v4: +5 features de duracao_rodada (timing real da API); v3: versão embutida no nome do arquivo (evita segfault ao carregar modelo antigo incompatível)
 
 def get_modelo_ml_path(api_name):
     criar_pasta_modelos_ml()
@@ -2047,7 +2047,7 @@ class DuziaAI:
     def _extrair_features_ml_completas(self, historico_duzias, historico_numeros,
                                        erros_consec=0, rodadas_zero=0, repeticoes_duzia=0,
                                        janela=20, modo_treino=False):
-        """12 features, so das rodadas anteriores. Treino e previsao usam o mesmo calculo;
+        """18 features, so das rodadas anteriores. Treino e previsao usam o mesmo calculo;
         nada vem do estado atual do app (padroes acumulados, consenso, raios, duracao)."""
         nums = list(historico_numeros)[-36:]
         if len(nums) < 8:
@@ -2061,6 +2061,13 @@ class DuziaAI:
                          duzias.count(d) / len(duzias),     # frequencia longa
                          min(atraso, 12) / 12.0,            # atraso
                          float(duzias[-1] == d)]            # ultima duzia
+        # Markov: depois da ultima duzia, o que veio? (suavizado para 12/37)
+        seguintes = [b for a, b in zip(duzias, duzias[1:]) if a == duzias[-1]]
+        n, p0 = len(duzias), 12 / 37
+        for d in (1, 2, 3):
+            features.append((seguintes.count(d) + 6 * p0) / (len(seguintes) + 6))
+            # Desvio z: quantos desvios-padrao a duzia esta do esperado
+            features.append((duzias.count(d) - n * p0) / (n * p0 * (1 - p0)) ** 0.5)
         return features
 
     def _extrair_features_core(self, historico_duzias, historico_numeros,
