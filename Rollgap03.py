@@ -351,6 +351,19 @@ def extrair_features_padroes_observados(numeros, janela=40):
         float(all(n != 0 and n % 2 == 0 for n in x[-3:])),      # 3 pares
     ]
 
+def probabilidades_estatisticas(numeros, janela=36):
+    """Media de frequencia e Markov, puxadas para o acaso quando ha poucos dados."""
+    duzias = [get_duzia(n) for n in list(numeros)[-janela:]]
+    p0 = 12 / 37
+    seguintes = [b for a, b in zip(duzias, duzias[1:]) if a == duzias[-1]]
+    bruto = {}
+    for d in (1, 2, 3):
+        freq = (duzias.count(d) + 24 * p0) / (len(duzias) + 24)
+        markov = (seguintes.count(d) + 12 * p0) / (len(seguintes) + 12)
+        bruto[d] = (freq + markov) / 2
+    total = sum(bruto.values())
+    return {d: v * 100 / total for d, v in bruto.items()}
+
 def avaliar_saltos(numeros):
     """Entrada no formato dos gatilhos; a taxa e medida so com o passado de cada rodada."""
     nums = list(numeros)[-500:]
@@ -2861,7 +2874,9 @@ class DuziaAI:
             self._ml_scores_brutos = None
             return ml, 'sem_ml'
         self._ml_scores_brutos = ml.copy()
-        return {d: v * 100 / total for d, v in ml.items()}, 'ml'
+        stat = probabilidades_estatisticas(self.numeros_completos)
+        # 70% estatistica suavizada + 30% ML
+        return {d: 0.7 * stat[d] + 0.3 * ml[d] * 100 / total for d in (1, 2, 3)}, 'ml'
 
     def detectar_alerta_zero(self):
         if len(self.historico) < 2: self.alerta_zero_ativo = False; return False
@@ -2908,8 +2923,8 @@ class DuziaAI:
             return {"entrar": False, "motivo": "🧠 Aguardando o ML treinar"}
         (d1, s1), (d2, s2) = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:2]
         # Cada duzia passa (ou nao) pelo seu proprio limite
-        min_p = st.session_state.get('ml_prob_minima', 45)
-        min_s = st.session_state.get('ml_prob_minima_sec', 35)
+        min_p = st.session_state.get('ml_prob_minima', 37)
+        min_s = st.session_state.get('ml_prob_minima_sec', 33)
         passa_p, passa_s = s1 >= min_p, s2 >= min_s
         if not (passa_p or passa_s):
             return {"entrar": False, "motivo": f"⏳ D{d1} {s1:.1f}% < {min_p}% | D{d2} {s2:.1f}% < {min_s}%"}
@@ -3220,8 +3235,8 @@ class SistemaBot:
                     if previsao.get('incluir_zero', False):
                         exatos.append(0)
                     self.entrada_ativa['numeros_exatos'] = exatos
-                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (min {st.session_state.get('ml_prob_minima', 45)}/{st.session_state.get('ml_prob_minima_sec', 35)}%)", numeros_apostar, VERSAO_REGRA)
-                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (min {st.session_state.get('ml_prob_minima', 45)}/{st.session_state.get('ml_prob_minima_sec', 35)}%)", exatos, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (min {st.session_state.get('ml_prob_minima', 37)}/{st.session_state.get('ml_prob_minima_sec', 33)}%)", numeros_apostar, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (min {st.session_state.get('ml_prob_minima', 37)}/{st.session_state.get('ml_prob_minima_sec', 33)}%)", exatos, VERSAO_REGRA)
                     self.duzia_ai.registrar_previsao(previsao['duzia'], previsao['confianca'])
                     self.sinais_grafico.append((len(self.historico_numeros) - 1, previsao['duzia']))
                     enviar_previsao_auto({
@@ -3447,9 +3462,9 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 🎯 Gatilhos Numéricos")
     st.session_state['fonte_entrada'] = 'ml'
-    st.slider("Mínimo para a dúzia principal (%)", 34, 70, 45, key='ml_prob_minima',
+    st.slider("Mínimo para a dúzia principal (%)", 30, 70, 37, key='ml_prob_minima',
               help="É a estimativa do modelo, não a chance real na roleta.")
-    st.slider("Mínimo para a dúzia secundária (%)", 20, 50, 35, key='ml_prob_minima_sec',
+    st.slider("Mínimo para a dúzia secundária (%)", 20, 50, 33, key='ml_prob_minima_sec',
               help="As três porcentagens somam 100. Se principal + secundária passar de 100, nunca entram juntas.")
     st.caption("🤖 As entradas são geradas somente pelo ML. Gatilhos e Saltos apenas "
                "observam e são medidos no Laboratório.")
