@@ -2904,9 +2904,10 @@ class DuziaAI:
             self._ml_scores_brutos = None
             return ml, 'sem_ml'
         self._ml_scores_brutos = ml.copy()
-        stat = probabilidades_estatisticas(self.numeros_completos)
-        # 70% estatistica suavizada + 30% ML
-        return {d: 0.7 * stat[d] + 0.3 * ml[d] * 100 / total for d in (1, 2, 3)}, 'ml'
+        stat = probabilidades_estatisticas(self.numeros_completos,
+                                           janela=st.session_state.get('janela_duzia_ai', 30))
+        # 50% estatistica suavizada + 50% ML
+        return {d: 0.5 * stat[d] + 0.5 * ml[d] * 100 / total for d in (1, 2, 3)}, 'ml'
 
     def detectar_alerta_zero(self):
         if len(self.historico) < 2: self.alerta_zero_ativo = False; return False
@@ -3265,8 +3266,8 @@ class SistemaBot:
                     if previsao.get('incluir_zero', False):
                         exatos.append(0)
                     self.entrada_ativa['numeros_exatos'] = exatos
-                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (min {st.session_state.get('ml_prob_minima', 37)}/{st.session_state.get('ml_prob_minima_sec', 33)}%)", numeros_apostar, VERSAO_REGRA)
-                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (min {st.session_state.get('ml_prob_minima', 37)}/{st.session_state.get('ml_prob_minima_sec', 33)}%)", exatos, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: duzias (50/50, janela {st.session_state.get('janela_duzia_ai', 30)}, min {st.session_state.get('ml_prob_minima', 37)}/{st.session_state.get('ml_prob_minima_sec', 33)}%)", numeros_apostar, VERSAO_REGRA)
+                    laboratorio.registrar_palpite(roleta_lab, f"ML: numeros exatos (50/50, janela {st.session_state.get('janela_duzia_ai', 30)}, min {st.session_state.get('ml_prob_minima', 37)}/{st.session_state.get('ml_prob_minima_sec', 33)}%)", exatos, VERSAO_REGRA)
                     self.duzia_ai.registrar_previsao(previsao['duzia'], previsao['confianca'])
                     self.sinais_grafico.append((len(self.historico_numeros) - 1, previsao['duzia']))
                     enviar_previsao_auto({
