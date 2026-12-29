@@ -351,6 +351,10 @@ def extrair_features_padroes_observados(numeros, janela=40):
         float(all(n != 0 and n % 2 == 0 for n in x[-3:])),      # 3 pares
     ]
 
+# Posicoes mantidas: removidas as constantes e as com correlacao >= 0,9 com outra
+# (medido em 6000 sequencias simuladas). Refazer se a lista de features mudar.
+FEATURES_SEM_REPETICAO = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45, 47, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 101, 102, 103, 104, 105, 108, 109, 111, 112, 115, 116, 117, 118, 119, 120, 122, 124, 125, 126, 127, 128, 129]
+
 def probabilidades_estatisticas(numeros, janela=36):
     """Media de frequencia e Markov, puxadas para o acaso quando ha poucos dados."""
     duzias = [get_duzia(n) for n in list(numeros)[-janela:]]
@@ -1093,7 +1097,7 @@ def get_pasta_sessao(api_name):
 # incompatível (ex.: sklearn/numpy de versão diferente) pode travar no nível
 # nativo (Segmentation Fault) ANTES de qualquer checagem em Python conseguir
 # rodar — então descartar por versão só depois de carregar não é seguro.
-_TREINO_SCHEMA_VERSION = 8  # v4: +5 features de duracao_rodada (timing real da API); v3: versão embutida no nome do arquivo (evita segfault ao carregar modelo antigo incompatível)
+_TREINO_SCHEMA_VERSION = 10  # v4: +5 features de duracao_rodada (timing real da API); v3: versão embutida no nome do arquivo (evita segfault ao carregar modelo antigo incompatível)
 
 def get_modelo_ml_path(api_name):
     criar_pasta_modelos_ml()
@@ -2060,7 +2064,7 @@ class DuziaAI:
     def _extrair_features_ml_completas(self, historico_duzias, historico_numeros,
                                        erros_consec=0, rodadas_zero=0, repeticoes_duzia=0,
                                        janela=20, modo_treino=False):
-        """18 features, so das rodadas anteriores. Treino e previsao usam o mesmo calculo;
+        """Features calculadas so com rodadas anteriores. Treino e previsao usam o mesmo calculo;
         nada vem do estado atual do app (padroes acumulados, consenso, raios, duracao)."""
         nums = list(historico_numeros)[-36:]
         if len(nums) < 8:
@@ -2081,7 +2085,33 @@ class DuziaAI:
             features.append((seguintes.count(d) + 6 * p0) / (len(seguintes) + 6))
             # Desvio z: quantos desvios-padrao a duzia esta do esperado
             features.append((duzias.count(d) - n * p0) / (n * p0 * (1 - p0)) ** 0.5)
-        return features
+
+        # Features originais recuperadas: mesmas 36 rodadas no treino e na previsao
+        zeros = next((k for k, v in enumerate(reversed(nums)) if v == 0), len(nums))
+        base = self._extrair_features_core(duzias, nums, 0, zeros, 0, 20, modo_treino=True)
+        if base is None:
+            return None
+        features += base[:44]  # sem as tabelas de padroes acumuladas (vazavam o futuro)
+        for extrator in (extrair_features_pos_zero, extrair_features_numero_duzia):
+            features += list(extrator(nums, duzias))
+        for extrator in (extrair_features_fadiga, extrair_features_alternancia,
+                         extrair_features_ciclos, extrair_features_entropia_local,
+                         extrair_features_vies_curto_prazo):
+            features += list(extrator(duzias))
+        validas = [d for d in duzias if d != 0]
+        for d in (1, 2, 3):  # tendencia: ultimas 5 contra ultimas 15
+            features.append(validas[-5:].count(d) / 5 - validas[-15:].count(d) / 15
+                            if len(validas) >= 15 else 0.0)
+        st_info = extrair_features_streak(duzias)
+        features += [float(st_info.get(k, 0)) for k in (
+            'streak_atual_duzia', 'streak_atual_len', 'streak_duzia1_len', 'streak_duzia2_len',
+            'streak_duzia3_len', 'prob_continua_streak2', 'prob_continua_streak3',
+            'prob_quebra_streak2', 'prob_quebra_streak3', 'streak_max_recente',
+            'entrada_streak_duzia', 'cobertura_streak_duzia', 'streak_quebra_iminente',
+            'streak_forca', 'streak_saturado', 'streak_taxa_quebra_real')]
+        features += extrair_features_saltos(nums)
+        features += extrair_features_padroes_observados(nums)
+        return [features[i] for i in FEATURES_SEM_REPETICAO]
 
     def _extrair_features_core(self, historico_duzias, historico_numeros,
                                 erros_consec, rodadas_zero, repeticoes_duzia, janela=20, modo_treino=False):
